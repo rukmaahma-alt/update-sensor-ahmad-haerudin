@@ -1,0 +1,130 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#include "MAX30105.h"
+#include <WiFi.h>
+#include <HTTPClient.h>
+
+/* ======================= OLED Configuration ======================= */
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+#define OLED_ADDR 0x3C
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+/* ======================= Sensor Configuration ======================= */
+MAX30105 max30102;
+const int pulsePin = 34; // GPIO34 (Analog Input)
+
+/* ======================= WiFi Configuration ======================= */
+const char* ssid = "S25";
+const char* password = "12345678";
+
+// URL API - Menggunakan ID Pasien: 2
+const char* url = "http://d43cf896-8f54-4159-b802-08a6839f2161-00-2iugg9l43jaa0.riker.replit.dev/api/patients/2/bpm";
+
+/* ======================= Graph Configuration ======================= */
+int graphBuffer[SCREEN_WIDTH];
+int graphIndex = 0;
+
+/* ======================= Setup ======================= */
+void setup() {
+  Serial.begin(115200);
+  Wire.begin(21, 22);
+
+  // OLED Init
+  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
+    Serial.println("OLED tidak terdeteksi!");
+    while (true);
+  }
+  display.clearDisplay();
+  
+  // Tampilan Awal
+  display.setTextSize(2);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(10, 20);
+  display.println("HEARTBEAT");
+  display.setCursor(10, 40);
+  display.println("MONITOR");
+  display.display();
+  delay(1500);
+
+  // MAX30102 Init
+  if (!max30102.begin(Wire, 0x57)) {
+    display.clearDisplay();
+    display.setCursor(0, 28);
+    display.println("SENSOR ERROR");
+    display.display();
+    while (true);
+  }
+  max30102.setup(60, 4, 2, 100, 411, 4096);
+
+  // WiFi Init
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(1000);
+    Serial.println("Menghubungkan ke WiFi...");
+  }
+  Serial.println("Terhubung ke WiFi");
+}
+
+/* ======================= Loop ======================= */
+void loop() {
+  long irValue = max30102.getIR();
+  int pulseValue = analogRead(pulsePin);
+  
+  // Update Grafik & UI
+  updateGraph(irValue);
+  drawUI(irValue, pulseValue);
+  
+  Serial.printf("IR: %ld | Detak: %d\n", irValue, pulseValue);
+
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFiClient client;
+    HTTPClient http;
+    http.begin(client, url);
+    http.addHeader("Content-Type", "application/json");
+
+    // Mengirim data sebagai numeric (tanpa kutip) agar diproses cepat oleh server
+    String jsonData = "{\"ir\":" + String(irValue) + ",\"detak\":" + String(pulseValue) + "}";
+    
+    int httpCode = http.POST(jsonData);
+    if (httpCode > 0) {
+      Serial.printf("Data terkirim! Response: %d\n", httpCode);
+    } else {
+      Serial.printf("Gagal! Error: %s\n", http.errorToString(httpCode).c_str());
+    }
+    http.end();
+  }
+
+  delay(1000); // Kirim data setiap 1 detik
+}
+
+void drawUI(long ir, int detak) {
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setCursor(5, 0);
+  display.print("MONITOR REAL-TIME");
+  display.drawLine(0, 12, 128, 12, SSD1306_WHITE);
+  
+  display.setCursor(0, 16);
+  display.print("IR    : "); display.println(ir);
+  display.setCursor(0, 26);
+  display.print("DETAK : "); display.println(detak);
+  
+  display.drawRect(0, 38, 128, 26, SSD1306_WHITE);
+  
+  for (int x = 0; x < SCREEN_WIDTH - 1; x++) {
+    int y1 = graphBuffer[(graphIndex + x) % SCREEN_WIDTH];
+    int y2 = graphBuffer[(graphIndex + x + 1) % SCREEN_WIDTH];
+    display.drawLine(x, y1, x + 1, y2, SSD1306_WHITE);
+  }
+  display.display();
+}
+
+void updateGraph(long irValue) {
+  int y = map(irValue, 0, 100000, 62, 40);
+  y = constrain(y, 40, 62);
+  graphBuffer[graphIndex] = y;
+  graphIndex = (graphIndex + 1) % SCREEN_WIDTH;
+}
